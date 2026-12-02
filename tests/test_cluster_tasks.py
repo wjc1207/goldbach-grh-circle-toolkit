@@ -11,6 +11,8 @@ Run from the repository root:
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -82,6 +84,43 @@ class ClusterTest(unittest.TestCase):
         ]
         clusters = ct.cluster(records)
         self.assertEqual([c["points"] for c in clusters], [200, 8])
+
+
+class ErrorPathTest(unittest.TestCase):
+    """The failure path matters as much as the happy path here.
+
+    A clustering tool that turns "I could not read the desk" into an empty cluster list
+    is worse than no tool, because an empty list reads as "no families exist".
+    """
+
+    def test_main_rejects_max_pages_zero(self):
+        self.assertEqual(ct.main(["--max-pages", "0"]), 2)
+
+    def test_fetch_page_warns_and_returns_empty_on_network_failure(self):
+        import urllib.error
+
+        calls = []
+
+        def boom(*_args, **_kwargs):
+            calls.append(1)
+            raise urllib.error.URLError("synthetic")
+
+        original = ct.urllib.request.urlopen
+        original_sleep = ct.time.sleep
+        ct.urllib.request.urlopen = boom
+        ct.time.sleep = lambda _s: None
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                page = ct.fetch_page(0, free_only=False, retries=2)
+        finally:
+            ct.urllib.request.urlopen = original
+            ct.time.sleep = original_sleep
+
+        self.assertEqual(page, [])
+        self.assertEqual(len(calls), 2, "the retry budget should be honoured")
+        self.assertIn("warning", err.getvalue())
+        self.assertIn("URLError", err.getvalue())
 
 
 if __name__ == "__main__":
