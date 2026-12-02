@@ -50,18 +50,49 @@ RE_NUM = re.compile(r"\b\d+(?:\s*/\s*\d+)?\b")
 RE_WS = re.compile(r"\s+")
 
 
-def mask_statement(text: str) -> str:
-    """Return a shape key: powers collapsed, numeric literals replaced by ``#``.
+def _split_arrows(text: str) -> list[str]:
+    """Split on top-level ``→`` only, so a nested implication is not a boundary."""
+    parts, depth, cur = [], 0, []
+    for ch in text:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if depth == 0 and ch == "→":
+            parts.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    parts.append("".join(cur))
+    return [p.strip() for p in parts if p.strip()]
 
-    Two statements share a key exactly when they differ only in numeric constants.
+
+def mask_statement(text: str) -> str:
+    """Return a shape key for "prove one member, get the rest" families.
+
+    Numeric literals are masked **only in the conclusion** -- the segment after the
+    last top-level ``→``. A constant that appears in a guard is *not* absorbable:
+    ``10^14 ≤ x ≤ 10^17`` and ``10^15 ≤ x ≤ 10^19`` differ only in numbers, but
+    proving one says nothing about the other, so masking there would invent families
+    that do not exist. In the conclusion the constants are what ``linarith`` eats
+    (`/18432` versus `/16000`), and those are exactly the families worth reporting.
+
+    Powers are collapsed before masking so that ``(10 : ℝ) ^ (15 : ℕ)`` -- which
+    contains ``(15 : ℕ)`` -- is never read as a bound of 15.
+
     Returns ``""`` for an empty statement so callers can skip it.
     """
     if not text or not text.strip():
         return ""
-    masked = RE_POW_R.sub("POW", text)   # (10 : ℝ) ^ (17 : ℕ)  ->  POW
-    masked = RE_POW_ANY.sub("POW", masked)  # any remaining ^(k : ℕ)
-    masked = RE_NUM.sub("#", masked)
-    return RE_WS.sub("", masked)
+    segments = _split_arrows(text)
+    if not segments:
+        return ""
+    head = "→".join(segments[:-1])
+    tail = segments[-1]
+    tail = RE_POW_R.sub("POW", tail)
+    tail = RE_POW_ANY.sub("POW", tail)
+    tail = RE_NUM.sub("#", tail)
+    return RE_WS.sub("", head + "⊢" + tail)
 
 
 def cluster(records: list[dict]) -> list[dict]:

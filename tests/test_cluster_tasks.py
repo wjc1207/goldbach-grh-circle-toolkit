@@ -38,11 +38,27 @@ class MaskStatementTest(unittest.TestCase):
         b = "∀ x, ∀ y, x < y → |psi x - x| ≤ 0.94 * sqrt x"
         self.assertNotEqual(ct.mask_statement(a), ct.mask_statement(b))
 
-    def test_power_is_collapsed_before_masking(self):
-        """`(10 : ℝ) ^ (10 : ℕ)` and `(10 : ℝ) ^ (15 : ℕ)` must not differ."""
-        a = "∀ x, (10 : ℝ) ^ (10 : ℕ) ≤ x → x ≤ (10 : ℝ) ^ (15 : ℕ) → P x"
-        b = "∀ x, (10 : ℝ) ^ (10 : ℕ) ≤ x → x ≤ (10 : ℝ) ^ (16 : ℕ) → P x"
+    def test_power_in_the_conclusion_is_collapsed(self):
+        """`(10 : ℝ) ^ (15 : ℕ)` contains `(15 : ℕ)`; the exponent is not a bound."""
+        a = "∀ x, 1 ≤ x → P x ≤ (10 : ℝ) ^ (15 : ℕ)"
+        b = "∀ x, 1 ≤ x → P x ≤ (10 : ℝ) ^ (16 : ℕ)"
         self.assertEqual(ct.mask_statement(a), ct.mask_statement(b))
+
+    def test_guard_ranges_are_not_masked(self):
+        """Two different ranges are two different statements, exponents or not.
+
+        `10^14 ≤ x ≤ 10^17` and `10^15 ≤ x ≤ 10^19` differ only in numbers, but
+        proving one says nothing about the other -- masking the guard would invent a
+        family that does not exist.
+        """
+        a = "∀ x, (10 : ℝ) ^ (14 : ℕ) ≤ x → x ≤ (10 : ℝ) ^ (17 : ℕ) → P x"
+        b = "∀ x, (10 : ℝ) ^ (15 : ℕ) ≤ x → x ≤ (10 : ℝ) ^ (19 : ℕ) → P x"
+        self.assertNotEqual(ct.mask_statement(a), ct.mask_statement(b))
+
+    def test_a_guard_constant_is_preserved_too(self):
+        a = "∀ x, 3 ≤ x → x ≤ 51 → P x"
+        b = "∀ x, 3 ≤ x → x ≤ 52 → P x"
+        self.assertNotEqual(ct.mask_statement(a), ct.mask_statement(b))
 
     def test_a_denominator_difference_is_ignored(self):
         a = "∀ n, m (B n) (F n) ≤ (n : ℝ) / 18432"
