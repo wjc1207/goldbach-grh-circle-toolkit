@@ -44,6 +44,17 @@ class MaskStatementTest(unittest.TestCase):
         b = "∀ x, 1 ≤ x → P x ≤ (10 : ℝ) ^ (16 : ℕ)"
         self.assertEqual(ct.mask_statement(a), ct.mask_statement(b))
 
+
+    def test_binder_numbering_does_not_split_a_family(self):
+        """The same claim with one extra auxiliary binding is still the same claim."""
+        a = "∀ x1 x2, x1 ≤ x2 → P x1 x2 ≤ (n : ℝ) / 18432"
+        b = "∀ x1 x2, x1 ≤ x2 → P x1 x2 ≤ (n : ℝ) / 16000"
+        self.assertEqual(ct.mask_statement(a), ct.mask_statement(b))
+        c = "∀ x1 x2 x3, x1 ≤ x2 → Q x1 x2 x3 → P x1 x2 ≤ 1"
+        d = "∀ x1 x2 x3 x4, x1 ≤ x2 → R x1 x2 x3 x4 → P x1 x2 ≤ 2"
+        self.assertNotEqual(ct.mask_statement(c), ct.mask_statement(d),
+                            "a genuinely different statement must stay separate")
+
     def test_guard_ranges_are_not_masked(self):
         """Two different ranges are two different statements, exponents or not.
 

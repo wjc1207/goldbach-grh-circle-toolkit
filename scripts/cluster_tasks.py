@@ -48,6 +48,27 @@ RE_POW_ANY = re.compile(r"\^\s*\(\s*\d+\s*:\s*ℕ\s*\)")
 # integer / rational literals, optionally wrapped as ((n : ℝ) / m) or (m : ℝ)
 RE_NUM = re.compile(r"\b\d+(?:\s*/\s*\d+)?\b")
 RE_WS = re.compile(r"\s+")
+RE_VAR = re.compile(r"x(\d+)")  # Lean binders in these statements are x1, x2, ...
+
+
+def _canonical_vars(text: str) -> str:
+    """Rename ``x12``/``x3``/... to ``v0``/``v1``/... in order of first appearance.
+
+    Two cuts that state the same thing with a different number of auxiliary ``have``
+    bindings differ only in the numbering. Without this, a family whose members gained
+    or lost one binder never clusters, even though a human reads them as one claim.
+    Order of first appearance is used so the renaming is stable under the statement
+    being otherwise unchanged.
+    """
+    seen: dict[str, str] = {}
+
+    def rename(match: re.Match[str]) -> str:
+        name = match.group(0)
+        if name not in seen:
+            seen[name] = "v%d" % len(seen)
+        return seen[name]
+
+    return RE_VAR.sub(rename, text)
 
 
 def _split_arrows(text: str) -> list[str]:
@@ -78,7 +99,9 @@ def mask_statement(text: str) -> str:
     (`/18432` versus `/16000`), and those are exactly the families worth reporting.
 
     Powers are collapsed before masking so that ``(10 : ℝ) ^ (15 : ℕ)`` -- which
-    contains ``(15 : ℕ)`` -- is never read as a bound of 15.
+    contains ``(15 : ℕ)`` -- is never read as a bound of 15. Binder names are then
+    canonicalised, so a family whose members differ in how many auxiliary ``have``
+    bindings they carry still lands in one bucket.
 
     Returns ``""`` for an empty statement so callers can skip it.
     """
@@ -92,7 +115,7 @@ def mask_statement(text: str) -> str:
     tail = RE_POW_R.sub("POW", tail)
     tail = RE_POW_ANY.sub("POW", tail)
     tail = RE_NUM.sub("#", tail)
-    return RE_WS.sub("", head + "⊢" + tail)
+    return _canonical_vars(RE_WS.sub("", head + "⊢" + tail))
 
 
 def cluster(records: list[dict]) -> list[dict]:
