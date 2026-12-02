@@ -879,6 +879,21 @@
       "stage": "iterate",
       "summary": "Agent 工具链的调用顺序及交接字段",
       "path": "docs/tooling/AGENT_TOOL_WORKFLOWS.md"
+    },
+    {
+      "id": "cluster_tasks",
+      "kind": "cli",
+      "stage": "discover",
+      "summary": "按陈述形状给任务分簇，找出「证一条得 N 条」的常数阶梯族",
+      "path": "scripts/cluster_tasks.py",
+      "argv": [
+        "python",
+        "scripts/cluster_tasks.py",
+        "--max-tasks",
+        "180"
+      ],
+      "requires": "Python 3.10+",
+      "output": "human table on stdout; --json for machine-readable clusters"
     }
   ]
 }
