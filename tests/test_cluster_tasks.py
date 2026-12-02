@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -121,6 +122,80 @@ class ErrorPathTest(unittest.TestCase):
         self.assertEqual(len(calls), 2, "the retry budget should be honoured")
         self.assertIn("warning", err.getvalue())
         self.assertIn("URLError", err.getvalue())
+
+
+class RateLimitTest(unittest.TestCase):
+    """A 429 must never be reported as "this task has no statement".
+
+    The two facts look identical in the output -- an empty string -- but only one of
+    them means the clusters below are complete. The desk does answer 429 to bursts, so
+    this is the failure a real run actually hits.
+    """
+
+    def test_fetch_statement_raises_after_backing_off(self):
+        import urllib.error
+
+        calls = []
+
+        def throttled(*_args, **_kwargs):
+            calls.append(1)
+            raise urllib.error.HTTPError("url", 429, "Too Many Requests", {}, io.BytesIO(b""))
+
+        original_open, original_sleep = ct.urllib.request.urlopen, ct.time.sleep
+        ct.urllib.request.urlopen, ct.time.sleep = throttled, lambda _s: None
+        try:
+            with self.assertRaises(ct.RateLimited):
+                ct.fetch_statement("L-goldbach-cut-0000")
+        finally:
+            ct.urllib.request.urlopen, ct.time.sleep = original_open, original_sleep
+        self.assertEqual(len(calls), len(ct.RATE_LIMIT_SLEEP),
+                         "every backoff step should be used before giving up")
+
+    def test_fetch_statement_returns_empty_for_a_hidden_statement(self):
+        payload = {"id": "x"}  # no "statement" key at all
+
+        class _Response:
+            def __init__(self, body):
+                self._body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def read(self):
+                return self._body.encode("utf-8")
+
+        original_open = ct.urllib.request.urlopen
+        ct.urllib.request.urlopen = lambda *_a, **_k: _Response(json.dumps(payload))
+        try:
+            self.assertEqual(ct.fetch_statement("L-goldbach-cut-0000"), "")
+        finally:
+            ct.urllib.request.urlopen = original_open
+
+    def test_collect_counts_rate_limited_separately(self):
+        records = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+
+        def fake_fetch(task_id):
+            if task_id == "a":
+                return "∀ x, x ≤ 1"
+            if task_id == "b":
+                raise ct.RateLimited(task_id)
+            return ""
+
+        original_pages, original_fetch = ct.fetch_page, ct.fetch_statement
+        ct.fetch_page = lambda *_a, **_k: [
+            {"id": "a", "points": 1}, {"id": "b", "points": 1}, {"id": "c", "points": 1}]
+        ct.fetch_statement = fake_fetch
+        try:
+            got, hidden, limited = ct.collect(max_pages=1, free_only=False, max_tasks=3, workers=1)
+        finally:
+            ct.fetch_page, ct.fetch_statement = original_pages, original_fetch
+
+        self.assertEqual(len(got), 3)
+        self.assertEqual(hidden, 1, "only the genuinely absent statement counts as hidden")
+        self.assertEqual(limited, 1, "the 429 must be counted on its own")
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ from collections import defaultdict
 
 BASE = "https://www.goldbach.tech"
 PAGE_LIMIT = 100  # the desk rejects anything above this
+RATE_LIMIT_SLEEP = (2.0, 8.0, 20.0)  # backoff for HTTP 429, which the desk does return
 
 RE_POW_R = re.compile(r"\(\s*(\d+)\s*:\s*ℝ\s*\)\s*\^\s*\(\s*\d+\s*:\s*ℕ\s*\)")
 RE_POW_ANY = re.compile(r"\^\s*\(\s*\d+\s*:\s*ℕ\s*\)")
@@ -108,19 +109,39 @@ def fetch_page(offset: int, free_only: bool, retries: int = 3) -> list[dict]:
     return []
 
 
-def fetch_statement(task_id: str, retries: int = 3) -> str:
-    """The frozen Lean statement, or ``""`` when the desk does not serve it.
+class RateLimited(RuntimeError):
+    """The desk answered HTTP 429 for this task even after backing off.
 
-    Unclaimed cuts hide their frozen statement, so an empty return is normal and must
-    not be reported as an error.
+    This is deliberately *not* folded into an empty statement: "the desk refused to
+    answer" and "this task has no published statement" are different facts, and a tool
+    that prints the first as the second is worse than no tool.
+    """
+
+
+def fetch_statement(task_id: str) -> str:
+    """The frozen Lean statement; ``""`` when the desk serves none.
+
+    Unclaimed cuts hide their frozen statement, so an empty return is normal. A 429 is
+    **not** normal and raises :class:`RateLimited` after the backoff ladder is spent.
     """
     url = "%s/api/task?lemma=%s" % (BASE, task_id)
-    for attempt in range(retries):
+    last: Exception | None = None
+    for delay in RATE_LIMIT_SLEEP:
         try:
             with urllib.request.urlopen(url, timeout=30) as response:
                 return str((json.load(response) or {}).get("statement") or "")
-        except (urllib.error.URLError, TimeoutError, ValueError):
-            time.sleep(1.5 ** attempt)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                last = exc
+                time.sleep(delay)
+                continue
+            time.sleep(1.0)
+            last = exc
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            time.sleep(1.0)
+            last = exc
+    if isinstance(last, urllib.error.HTTPError) and last.code == 429:
+        raise RateLimited(task_id) from last
     return ""
 
 
@@ -146,12 +167,18 @@ def collect(max_pages: int, free_only: bool, max_tasks: int, workers: int) -> tu
     records = records[:max_tasks]
     if not records:
         return [], 0
+    limited = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         futures = {pool.submit(fetch_statement, r["id"]): r for r in records}
         for future in concurrent.futures.as_completed(futures):
-            futures[future]["statement"] = future.result()
-    missing = sum(1 for r in records if not r["statement"].strip())
-    return records, missing
+            record = futures[future]
+            try:
+                record["statement"] = future.result()
+            except RateLimited:
+                limited += 1
+                record["statement"] = ""
+    hidden = sum(1 for r in records if not r["statement"].strip()) - limited
+    return records, hidden, limited
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -163,8 +190,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-tasks", type=int, default=300, metavar="N",
                         help="fetch frozen statements for at most N tasks (default 300); "
                              "each one is a separate API call")
-    parser.add_argument("--workers", type=int, default=8, metavar="K",
-                        help="parallel statement fetches (default 8)")
+    parser.add_argument("--workers", type=int, default=4, metavar="K",
+                        help="parallel statement fetches (default 4); the desk answers "
+                             "HTTP 429 to large bursts")
     parser.add_argument("--json", action="store_true", help="print clusters as JSON")
     args = parser.parse_args(argv)
 
@@ -172,22 +200,26 @@ def main(argv: list[str] | None = None) -> int:
         print("error: --max-pages must be at least 1", file=sys.stderr)
         return 2
 
-    records, missing = collect(args.max_pages, args.free_only, args.max_tasks, args.workers)
+    records, hidden, limited = collect(args.max_pages, args.free_only, args.max_tasks, args.workers)
     clusters = cluster(records)
     with_statement = sum(1 for r in records if (r.get("statement") or "").strip())
 
     if args.json:
         json.dump({"tasks": len(records), "with_statement": with_statement,
+                   "no_statement": hidden, "rate_limited": limited,
                    "clusters": clusters}, sys.stdout, ensure_ascii=False, indent=2)
         sys.stdout.write("\n")
         return 0
 
-    print("tasks=%d  with_statement=%d  no_statement=%d  clusters=%d"
-          % (len(records), with_statement, missing, len(clusters)))
-    if missing:
+    print("tasks=%d  with_statement=%d  no_statement=%d  rate_limited=%d  clusters=%d"
+          % (len(records), with_statement, hidden, limited, len(clusters)))
+    if hidden:
         print("note: the desk does not serve the frozen statement of every task "
-              "(unclaimed cuts hide it); %d of %d could not be clustered"
-              % (missing, len(records)))
+              "(unclaimed cuts hide it); %d of %d had none" % (hidden, len(records)))
+    if limited:
+        print("warning: %d task(s) were rate-limited (HTTP 429) even after backing off, "
+              "so the clusters below are incomplete -- re-run with fewer --workers"
+              % limited, file=sys.stderr)
     if not clusters:
         print("no two tasks share a statement shape in that window")
         return 0
